@@ -1,0 +1,50 @@
+name: Hardened Multi-Service Delivery Pipeline
+on:
+  push:
+    branches: [main]
+
+jobs:
+  security-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkov IaC Static Security Scan
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: infra
+          framework: terraform
+
+      - name: Build Container Images
+        run: |
+          docker build -t node-api:${{ github.sha }} services/node-api
+          docker build -t python-worker:${{ github.sha }} services/python-worker
+
+      - name: Trivy Image Vulnerability Gate (Node.js)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: node-api:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+      - name: Trivy Image Vulnerability Gate (Python)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: python-worker:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+  deploy-staging:
+    needs: security-and-build
+    runs-on: self-hosted
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push to Local Registry & Zero-Downtime Helm Release
+        run: |
+          docker build -t localhost:5001/node-api:${{ github.sha }} services/node-api
+          docker build -t localhost:5001/python-worker:${{ github.sha }} services/python-worker
+          docker push localhost:5001/node-api:${{ github.sha }}
+          docker push localhost:5001/python-worker:${{ github.sha }}
+          helm upgrade --install mercor-webapp charts/webapp \
+            --set imageTag=${{ github.sha }} --atomic --wait
